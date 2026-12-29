@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Voice Changer</title>
+<meta name="claude:search" content="A voice changer where you record or upload audio and play it back as chipmunk, robot, alien, helium and many other voices. It has a record button, a waveform, a grid of voices and WAV download.">
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400;12..96,700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light;--bg:#e6efec;--card:#fff;--ink:#17213d;--mute:#56617a;--line:#b9ccc6;--hot:#e8432e;--on:#ffd23f;box-sizing:border-box;padding:env(safe-area-inset-top,0) 0 env(safe-area-inset-bottom,0)}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){color-scheme:dark;--bg:#131a30;--card:#1e2744;--ink:#eef3ff;--mute:#a6b0cc;--line:#3a466b}}
+:root[data-theme=dark]{color-scheme:dark;--bg:#131a30;--card:#1e2744;--ink:#eef3ff;--mute:#a6b0cc;--line:#3a466b}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 "Bricolage Grotesque",system-ui,sans-serif}
+main{max-width:760px;margin:auto;padding:24px 16px}
+h1{font-size:clamp(2.2rem,9vw,4rem);line-height:1;margin:0 0 6px}
+h2{font-size:1.1rem;margin:22px 0 8px}
+p{margin:0 0 12px;color:var(--mute)}
+.deck{background:var(--card);border:2px solid var(--ink);border-radius:20px;padding:16px}
+canvas{width:100%;height:100px;display:block}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+button,label.btn{font:inherit;font-weight:700;background:var(--card);color:var(--ink);border:2px solid var(--ink);border-radius:999px;padding:10px 18px;cursor:pointer}
+button:disabled{opacity:.4;cursor:default}
+button:focus-visible,.btn:focus-within{outline:3px solid var(--hot);outline-offset:2px}
+#rec{background:var(--hot);color:#fff}
+input[type=file]{position:absolute;opacity:0;width:1px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:8px}
+.grid button{border-radius:12px;border-color:var(--line);text-align:left}
+.grid button[aria-pressed=true]{background:var(--on);color:#17213d;border-color:#17213d}
+#status{margin:10px 0 0;min-height:1.4em}
+</style>
+</head>
+<body>
+<main>
+<h1>Voice Changer</h1>
+<p>Record something, then tap a voice to hear it.</p>
+<div class="deck" style="margin-bottom:12px">
+<label><b>Pitch</b> <output id="pitchText">1.00×</output><input id="pitch" type="range" min="0.5" max="2" step="0.05" value="1" style="display:block;width:100%;height:32px;accent-color:var(--hot)"></label>
+<label><b>Speed</b> <output id="speedText">1.00×</output><input id="speed" type="range" min="0.5" max="2" step="0.05" value="1" style="display:block;width:100%;height:32px;accent-color:var(--hot)"></label>
+<button id="reset">Reset pitch and speed</button>
+</div>
+<div class="deck">
+<canvas id="wave" width="1400" height="200" aria-label="Waveform"></canvas>
+<div class="row">
+<button id="rec">Record</button>
+<label class="btn">Upload audio<input id="file" type="file" accept="audio/*"></label>
+<button id="play" disabled>Play</button>
+<button id="stop" disabled>Stop</button>
+<button id="save" hidden disabled>Download WAV</button>
+</div>
+<p style="margin:12px 0 0;color:var(--ink)"><label><input id="repeat" type="checkbox" style="width:22px;height:22px;vertical-align:-5px"> <b>Repeat after me</b>: talk, pause, and hear it back</label></p>
+<p style="margin:12px 0 0;color:var(--ink)"><label><b>Volume</b> <output id="volText">100%</output><input id="vol" type="range" min="0" max="100" value="100" style="display:block;width:100%;height:32px;accent-color:var(--hot)"></label></p>
+<p id="status" role="status">No recording yet. Up to 60 seconds.</p>
+</div>
+<div id="voices"></div>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+let ctx,dry,out,src,recorder,timer,current="Original",job=0,playing=false,pending=false,mic=null,quietUntil=0,gain=null;
+// p pitch, s speed, plus effects
+const groups={
+"Small and squeaky":{Original:{},Chipmunk:{p:1.7,s:1.15},Helium:{p:1.55},Baby:{p:1.4,vib:[6,.0012]},Mouse:{p:2.2,s:1.1,hp:500},Fairy:{p:1.6,chorus:1,echo:[.09,.35]}},
+"Big and scary":{"Deep voice":{p:.78},Giant:{p:.65,s:.85,verb:.25},Monster:{p:.6,drive:3,lp:2500},Demon:{p:.55,chorus:1,drive:2,verb:.35},"Darth breather":{p:.72,ring:35,mix:.3,lp:2800},Zombie:{p:.7,s:.75,vib:[3,.004],whisper:.3}},
+"Machines and space":{Robot:{comb:.008},Cyborg:{p:.9,ring:60,mix:.6,comb:.004},"Tin droid":{ring:180,comb:.0025},Alien:{p:1.3,ring:220,mix:.55,vib:[9,.002]},Martian:{p:1.45,vib:[14,.0025],echo:[.06,.5]},"8-bit":{crush:[6,6]},Glitch:{glitch:1,crush:[2,10]}},
+"Places and gadgets":{Cave:{echo:[.28,.5],verb:.4},Stadium:{echo:[.45,.35],verb:.3},Telephone:{hp:400,lp:3200,drive:1.5},"Old radio":{hp:600,lp:2600,drive:3,noise:.015},Megaphone:{hp:700,lp:4000,drive:6},Underwater:{lp:600,vib:[5,.006]},"Walkie-talkie":{hp:800,lp:2500,drive:8,noise:.03}},
+"Just odd":{Ghost:{p:1.1,whisper:.6,verb:.6,vib:[4,.003]},Whisper:{whisper:1,hp:600},Drunk:{s:.85,vib:[1.3,.025]},"Nervous":{trem:[11,.7],vib:[8,.002]},Choir:{chorus:1,verb:.4},Reversed:{rev:1},"Slow motion":{p:.8,s:.6},"Fast forward":{s:1.7}}
+};
+const all=Object.assign({},...Object.values(groups));
+for(const [g,list] of Object.entries(groups)){
+ const h=document.createElement("h2");h.textContent=g;
+ const d=document.createElement("div");d.className="grid";
+ for(const n in list){const b=document.createElement("button");b.textContent=n;b.dataset.v=n;b.setAttribute("aria-pressed",n==current);
+  b.onclick=()=>{current=n;document.querySelectorAll("[data-v]").forEach(x=>x.setAttribute("aria-pressed",x==b));render(true)};d.append(b)}
+ $("voices").append(h,d);
+}
+const say=t=>$("status").textContent=t;
+const audio=()=>{ctx=ctx||new (window.AudioContext||window.webkitAudioContext)();ctx.resume();return ctx};
+
+function resample(x,r){const y=new Float32Array(Math.floor(x.length/r));for(let i=0;i<y.length;i++){const t=i*r,j=t|0,f=t-j;y[i]=x[j]*(1-f)+(x[j+1]||0)*f}return y}
+// time stretch by overlap-add, aligning each grain with the last
+function stretch(x,k,sr){
+ const N=Math.round(sr*.04),H=N>>1,S=Math.round(sr*.008),y=new Float32Array(Math.ceil(x.length*k)+N);
+ let prev=0;
+ for(let o=0;o<y.length-N;o+=H){
+  let a=Math.round(o/k),best=a,score=-Infinity;
+  if(o)for(let d=-S;d<=S;d+=8){let c=0;for(let i=0;i<H;i+=8)c+=(x[a+d+i]||0)*(x[prev+H+i]||0);if(c>score){score=c;best=a+d}}
+  for(let i=0;i<N;i++){const w=.5-.5*Math.cos(2*Math.PI*i/N);y[o+i]+=(x[best+i]||0)*w}
+  prev=best;
+ }
+ return y.subarray(0,Math.floor(x.length*k));
+}
+const shift=(x,p,sr)=>resample(stretch(x,p,sr),p);
+function filter(x,f,sr,high){const w=2*Math.PI*f/sr,c=Math.cos(w),al=Math.sin(w)/1.414,a0=1+al,b1=(high?-(1+c):1-c)/a0,b0=Math.abs(b1)/2,a1=-2*c/a0,a2=(1-al)/a0;
+ let x1=0,x2=0,y1=0,y2=0;return x.map(v=>{const y=b0*v+b1*x1+b0*x2-a1*y1-a2*y2;x2=x1;x1=v;y2=y1;y1=y;return y})}
+function feedback(x,sec,g,sr,tail){const d=Math.round(sec*sr),y=new Float32Array(x.length+(tail?sr:0));for(let i=0;i<y.length;i++)y[i]=(x[i]||0)+(i>=d?y[i-d]*g:0);return y}
+
+function process(input,sr,v){
+ let x=input.slice();
+ if(v.rev)x.reverse();
+ if(v.s)x=stretch(x,1/v.s,sr);
+ if(v.p)x=shift(x,v.p,sr);
+ if(v.chorus){const a=shift(x,1.03,sr),b=shift(x,.97,sr);x=x.map((s,i)=>(s+(a[i-600]||0)+(b[i-1100]||0))/2)}
+ if(v.glitch){const n=sr*.12|0;x=x.map((s,i)=>(i/n|0)%4==3?x[i-n]:s)}
+ if(v.vib){const [r,dp]=v.vib,o=x;x=o.map((s,i)=>{const t=Math.max(0,i-dp*sr*(1+Math.sin(2*Math.PI*r*i/sr))),j=t|0;return o[j]+((o[j+1]||0)-o[j])*(t-j)})}
+ if(v.ring){const m=v.mix||.8;x=x.map((s,i)=>s*(1-m)+s*Math.sin(2*Math.PI*v.ring*i/sr)*m*1.5)}
+ if(v.whisper){const n=filter(x.map(s=>s*(Math.random()*4-2)),800,sr,true);x=x.map((s,i)=>s*(1-v.whisper)+n[i]*v.whisper)}
+ if(v.comb)x=feedback(x,v.comb,.75,sr);
+ if(v.trem){const [r,d]=v.trem;x=x.map((s,i)=>s*(1-d*(.5+.5*Math.sin(2*Math.PI*r*i/sr))))}
+ if(v.crush){const [h,b]=v.crush,q=2**(b-1),o=x;x=o.map((s,i)=>Math.round(o[i-i%h]*q)/q)}
+ if(v.hp)x=filter(x,v.hp,sr,true);
+ if(v.lp)x=filter(x,v.lp,sr);
+ if(v.drive)x=x.map(s=>Math.tanh(s*v.drive*2));
+ if(v.noise)x=x.map(s=>s+(Math.random()*2-1)*v.noise);
+ if(v.echo)x=feedback(x,v.echo[0],v.echo[1],sr,true);
+ if(v.verb){const c=[.0297,.0371,.0411,.0437].map(t=>feedback(x,t,.8,sr,true)),o=x,n=c[0].length;x=new Float32Array(n);for(let i=0;i<n;i++)x[i]=(o[i]||0)*(1-v.verb)+(c[0][i]+(c[1][i]||0)+(c[2][i]||0)+(c[3][i]||0))*v.verb/6}
+ const sp=+$("speed").value,pt=+$("pitch").value;
+ if(sp!=1)x=stretch(x,1/sp,sr);
+ if(pt!=1)x=shift(x,pt,sr);
+ let peak=0;for(const s of x)peak=Math.max(peak,Math.abs(s));
+ if(peak>.001)x=x.map(s=>s*.9/peak);
+ return x;
+}
+function draw(x){const c=$("wave"),g=c.getContext("2d"),step=Math.max(1,x.length/350|0);g.clearRect(0,0,1400,200);g.fillStyle="#e8432e";
+ for(let i=0;i<350;i++){let m=0;for(let j=i*step;j<(i+1)*step&&j<x.length;j+=4)m=Math.max(m,Math.abs(x[j]));const h=Math.max(3,m*190);g.fillRect(i*4,100-h/2,2.5,h)}}
+function stop(){job++;playing=pending=false;if(src){try{src.stop()}catch(e){}src=null}$("stop").disabled=true}
+const session=t=>{try{if(navigator.audioSession)navigator.audioSession.type=t}catch(e){}};
+function play(){stop();if(!mic)session("playback");const c=audio(),b=c.createBuffer(1,out.length,dry.sampleRate);b.copyToChannel(out,0);src=c.createBufferSource();src.buffer=b;if(!gain){gain=c.createGain();gain.connect(c.destination)}gain.gain.value=$("vol").value/100;src.connect(gain);const me=src;src.onended=()=>{if(src!==me)return;playing=false;quietUntil=Date.now()+400;$("stop").disabled=true;if(mic)say("Listening… say something.")};playing=true;src.start();$("stop").disabled=false}
+function render(autoplay){
+ if(!dry){say(current+" selected. Record or upload audio to hear it.");return}
+ stop();audio();const mine=job;say("Making "+current+"…");
+ pending=true;setTimeout(()=>{if(mine!=job)return;pending=false;out=process(dry.getChannelData(0),dry.sampleRate,all[current]);draw(out);$("play").disabled=$("save").disabled=false;say(current+" is ready.");if(autoplay)play()},30);
+}
+async function load(blob){
+ try{const b=await audio().decodeAudioData(await blob.arrayBuffer());
+  const n=Math.min(b.length,b.sampleRate*60),m=ctx.createBuffer(1,n,b.sampleRate);m.copyToChannel(b.getChannelData(0).slice(0,n),0);dry=m;render(false)}
+ catch(e){say("That audio couldn’t be read. Try another file or record again.")}
+}
+$("rec").onclick=async()=>{
+ if(recorder&&recorder.state=="recording"){recorder.stop();return}
+ stop();audio();session("auto");$("rec").disabled=true;
+ try{
+  const stream=await navigator.mediaDevices.getUserMedia({audio:true}),chunks=[];
+  recorder=new MediaRecorder(stream);
+  recorder.ondataavailable=e=>chunks.push(e.data);
+  recorder.onstop=()=>{clearInterval(timer);stream.getTracks().forEach(t=>t.stop());$("rec").textContent="Record";load(new Blob(chunks,{type:recorder.mimeType}))};
+  recorder.start();let t=0;$("rec").textContent="Stop recording";say("Recording: 0 s");
+  timer=setInterval(()=>{say("Recording: "+(++t)+" s");if(t>=60)recorder.stop()},1000);
+ }catch(e){say("The microphone isn’t available here. Allow access, open this page in a desktop browser, or use Upload audio.")}
+ $("rec").disabled=false;
+};
+$("file").onchange=e=>{const f=e.target.files[0];if(f)load(f);e.target.value=""};
+$("vol").oninput=e=>{$("volText").textContent=e.target.value+"%";if(gain)gain.gain.value=e.target.value/100};
+const showSliders=()=>["pitch","speed"].forEach(k=>$(k+"Text").textContent=(+$(k).value).toFixed(2)+"×");
+["pitch","speed"].forEach(k=>{$(k).oninput=showSliders;$(k).onchange=()=>{if(dry)render(true)}});
+$("reset").onclick=()=>{$("pitch").value=$("speed").value=1;showSliders();if(dry)render(true)};
+$("play").onclick=play;$("stop").onclick=stop;
+function endListen(){if(!mic)return;mic.node.onaudioprocess=null;mic.node.disconnect();mic.source.disconnect();mic.stream.getTracks().forEach(t=>t.stop());mic=null;$("repeat").checked=false;$("rec").disabled=false}
+async function listen(){
+ stop();const c=audio();session("play-and-record");$("rec").disabled=true;
+ try{
+  const stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true}});
+  if(!$("repeat").checked){stream.getTracks().forEach(t=>t.stop());$("rec").disabled=false;return}
+  const source=c.createMediaStreamSource(stream),node=c.createScriptProcessor(2048,1,1),step=2048/c.sampleRate;
+  let pre=[],take=[],quiet=0,loud=0,floor=.005;
+  mic={stream,source,node};
+  node.onaudioprocess=e=>{
+   const d=e.inputBuffer.getChannelData(0).slice();
+   if(playing||pending||Date.now()<quietUntil){pre=[];take=[];return}
+   let sum=0;for(const v of d)sum+=v*v;const level=Math.sqrt(sum/d.length),talk=level>Math.max(.015,floor*3);
+   if(!take.length){
+    pre.push(d);if(pre.length>8)pre.shift();
+    if(talk){take=pre;pre=[];quiet=0;loud=0}else floor=floor*.95+level*.05;
+    return;
+   }
+   take.push(d);if(talk){quiet=0;loud+=step}else quiet+=step;
+   if(quiet<.8&&take.length*step<15)return;
+   const all2=take;take=[];
+   if(loud<.15)return;
+   const b=c.createBuffer(1,all2.length*2048,c.sampleRate);all2.forEach((a,i)=>b.getChannelData(0).set(a,i*2048));
+   dry=b;render(true);
+  };
+  source.connect(node);node.connect(c.destination);say("Listening… say something.");
+ }catch(e){$("repeat").checked=false;$("rec").disabled=false;say("The microphone isn’t available here. Open this page from an https address in Safari or Chrome and allow access.")}
+}
+$("repeat").onchange=e=>{if(e.target.checked)listen();else{endListen();stop();say("Stopped listening.")}};
+function wav(x,sr){const v=new DataView(new ArrayBuffer(44+x.length*2)),t=(o,s)=>[...s].forEach((c,i)=>v.setUint8(o+i,c.charCodeAt(0))),u=(o,n)=>v.setUint32(o,n,true),h=(o,n)=>v.setUint16(o,n,true);
+ t(0,"RIFF");u(4,36+x.length*2);t(8,"WAVEfmt ");u(16,16);h(20,1);h(22,1);u(24,sr);u(28,sr*2);h(32,2);h(34,16);t(36,"data");u(40,x.length*2);
+ x.forEach((s,i)=>v.setInt16(44+i*2,s*32767,true));return new Blob([v],{type:"audio/wav"})}
+(async()=>{const d=window.claude?await window.claude.use("downloads"):{save:async({filename,data})=>{const a=document.createElement("a");a.href=URL.createObjectURL(data);a.download=filename;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),9000)}};if(!d)return;$("save").hidden=false;
+ $("save").onclick=async()=>{try{await d.save({filename:"voice-"+current.toLowerCase().replace(/ /g,"-")+".wav",data:wav(out,dry.sampleRate)})}catch(e){say("The file wasn’t saved. Tap Download WAV to try again.")}}})();
+draw(new Float32Array(350));
+</script>
+</body>
+</html>
